@@ -1,0 +1,62 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "App: Start development server",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "dev"],
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "App: Lint",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "lint"],
+      "problemMatcher": []
+    },
+    {
+      "label": "App: Production build",
+      "type": "shell",
+      "command": "npm",
+      "args": ["run", "build"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Supabase: Login",
+      "type": "shell",
+      "command": "npx",
+      "args": ["supabase", "login"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Supabase: Link project",
+      "type": "shell",
+      "command": "npx",
+      "args": ["supabase", "link", "--project-ref", "${input:supabaseProjectRef}"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Supabase: Check migration status",
+      "type": "shell",
+      "command": "npx",
+      "args": ["supabase", "migration", "list", "--remote"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Supabase: Push migrations",
+      "type": "shell",
+      "command": "npx",
+      "args": ["supabase", "db", "push", "--remote"],
+      "problemMatcher": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "supabaseProjectRef",
+      "type": "promptString",
+      "description": "Supabase project reference (not a password or API key)"
+    }
+  ]
+}
