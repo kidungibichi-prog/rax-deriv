@@ -1,25 +1,75 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { getAuthErrorKind, getAuthErrorMessage } from "@/lib/supabase/auth-errors";
 
 type AuthMode = "login" | "signup" | "recovery";
+const RESEND_COOLDOWN_SECONDS = 60;
 
-export default function AuthForm() {
+function getEmailRedirectTo(next: "/dashboard" | "/reset-password") {
+  const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim() || window.location.origin;
+  const redirectUrl = new URL("/auth/callback", siteUrl);
+  redirectUrl.searchParams.set("next", next);
+  return redirectUrl.toString();
+}
+
+function getCallbackError(error: string | null) {
+  switch (error) {
+    case "confirmation":
+    case "confirmation-invalid":
+      return "This confirmation link could not be used. Request a fresh link and open it in the same browser where you started.";
+    case "confirmation-expired":
+      return getAuthErrorMessage("expired-link");
+    case "recovery-invalid":
+      return "This password-reset link could not be used. Request a new reset email and open it in the same browser.";
+    case "recovery-expired":
+      return "This password-reset link has expired. Request a new reset email.";
+    default:
+      return "";
+  }
+}
+
+export default function AuthForm({ initialMode = "login" }: { initialMode?: AuthMode }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const initialError = searchParams.get("error") === "confirmation"
-    ? "Email confirmation could not be completed. Request a fresh link or try signing in."
-    : "";
-  const [mode, setMode] = useState<AuthMode>("login");
+  const callbackError = searchParams.get("error");
+  const recoveryError = callbackError?.startsWith("recovery-") ?? false;
+  const [mode, setMode] = useState<AuthMode>(
+    recoveryError || searchParams.get("mode") === "recovery" ? "recovery" : initialMode,
+  );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [error, setError] = useState(initialError);
+  const [error, setError] = useState(() => getCallbackError(callbackError));
+  const [email, setEmail] = useState("");
+  const [showResend, setShowResend] = useState(Boolean(callbackError && !recoveryError));
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [cooldownEmail, setCooldownEmail] = useState("");
+  const requestInFlight = useRef(false);
+  const cooldownApplies =
+    resendCooldown > 0 && email.trim().toLowerCase() === cooldownEmail;
+
+  useEffect(() => {
+    if (resendCooldown === 0) return;
+    const timer = window.setTimeout(
+      () => setResendCooldown((remaining) => Math.max(0, remaining - 1)),
+      1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [resendCooldown]);
+
+  function clearFeedback() {
+    setError("");
+    setMessage("");
+    setShowResend(false);
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (requestInFlight.current) return;
+    if (mode !== "login" && cooldownApplies) return;
     setError("");
     setMessage("");
 
@@ -31,20 +81,21 @@ export default function AuthForm() {
     }
 
     const formData = new FormData(event.currentTarget);
-    const email = String(formData.get("email") ?? "").trim();
+    const submittedEmail = String(formData.get("email") ?? "").trim();
     const password = String(formData.get("password") ?? "");
     const fullName = String(formData.get("fullName") ?? "").trim();
     const supabase = createClient();
 
+    requestInFlight.current = true;
     setBusy(true);
     try {
       if (mode === "signup") {
         const { data, error: authError } = await supabase.auth.signUp({
-          email,
+          email: submittedEmail,
           password,
           options: {
             data: { full_name: fullName },
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+            emailRedirectTo: getEmailRedirectTo("/dashboard"),
           },
         });
         if (authError) throw authError;
@@ -52,33 +103,78 @@ export default function AuthForm() {
           router.push("/dashboard");
           router.refresh();
         } else {
-          setMessage("Check your email to confirm your account, then sign in.");
+          setEmail(submittedEmail);
+          setShowResend(true);
+          setCooldownEmail(submittedEmail.toLowerCase());
+          setResendCooldown(RESEND_COOLDOWN_SECONDS);
+          setMessage("If this address can be registered, a confirmation email has been sent. Check your inbox and spam folder, then open the newest link in this same browser.");
         }
       } else if (mode === "recovery") {
         const { error: authError } = await supabase.auth.resetPasswordForEmail(
-          email,
+          submittedEmail,
           {
-            redirectTo: `${window.location.origin}/auth/callback?next=/reset-password`,
+            redirectTo: getEmailRedirectTo("/reset-password"),
           },
         );
         if (authError) throw authError;
         setMessage("If an account exists for that email, a reset link is on its way.");
+        setCooldownEmail(submittedEmail.toLowerCase());
+        setResendCooldown(RESEND_COOLDOWN_SECONDS);
       } else {
         const { error: authError } = await supabase.auth.signInWithPassword({
-          email,
+          email: submittedEmail,
           password,
         });
         if (authError) throw authError;
-        router.push("/dashboard");
+        router.push("/dashboard?auth=login");
         router.refresh();
       }
     } catch (authError) {
-      setError(
-        authError instanceof Error
-          ? authError.message
-          : "Authentication failed. Please try again.",
-      );
+      const kind = getAuthErrorKind(authError);
+      setError(getAuthErrorMessage(kind));
+      if (kind === "email-not-confirmed") setShowResend(true);
+      if (kind === "email-rate-limit" || kind === "request-rate-limit") {
+        setCooldownEmail(submittedEmail.toLowerCase());
+        setResendCooldown(RESEND_COOLDOWN_SECONDS);
+      }
     } finally {
+      requestInFlight.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function handleResendConfirmation() {
+    if (requestInFlight.current || !email.trim() || cooldownApplies) return;
+    if (!isSupabaseConfigured()) {
+      setError("Supabase is not configured. Add the project URL and public anon key to .env.local.");
+      return;
+    }
+
+    requestInFlight.current = true;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const { error: resendError } = await createClient().auth.resend({
+        type: "signup",
+        email: email.trim(),
+        options: {
+          emailRedirectTo: getEmailRedirectTo("/dashboard"),
+        },
+      });
+      if (resendError) throw resendError;
+      setMessage("If this email has an unconfirmed account, a new confirmation email has been sent. Check your inbox and spam folder, then open the newest link in this same browser.");
+      setCooldownEmail(email.trim().toLowerCase());
+      setResendCooldown(RESEND_COOLDOWN_SECONDS);
+    } catch (resendError) {
+      const kind = getAuthErrorKind(resendError);
+      setError(getAuthErrorMessage(kind));
+      if (kind === "email-rate-limit" || kind === "request-rate-limit") {
+        setCooldownEmail(email.trim().toLowerCase());
+        setResendCooldown(RESEND_COOLDOWN_SECONDS);
+      }
+    } finally {
+      requestInFlight.current = false;
       setBusy(false);
     }
   }
@@ -123,6 +219,8 @@ export default function AuthForm() {
             type="email"
             autoComplete="email"
             placeholder="you@example.com"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
             required
           />
         </div>
@@ -141,18 +239,40 @@ export default function AuthForm() {
         )}
         {error && <p role="alert" className="auth-message auth-error">{error}</p>}
         {message && <p role="status" className="auth-message">{message}</p>}
-        <button className="btn btn-primary" type="submit" disabled={busy}>
-          {busy ? "Please wait…" : mode === "login" ? "Sign in" : mode === "signup" ? "Create account" : "Send reset link"}
+        <button className="btn btn-primary" type="submit" disabled={busy || (mode !== "login" && cooldownApplies)}>
+          {busy
+            ? "Please wait…"
+            : cooldownApplies && mode !== "login"
+              ? `Please wait ${resendCooldown}s`
+              : mode === "login"
+                ? "Sign in"
+                : mode === "signup"
+                  ? "Create account"
+                  : "Send reset link"}
         </button>
+        {showResend && mode !== "recovery" && (
+          <button
+            className="btn btn-ghost"
+            type="button"
+            onClick={handleResendConfirmation}
+            disabled={busy || cooldownApplies || !email.trim()}
+          >
+            {busy
+              ? "Please wait…"
+              : cooldownApplies
+                ? `Resend available in ${resendCooldown}s`
+                : "Resend confirmation email"}
+          </button>
+        )}
       </form>
       <div className="auth-links">
         {mode === "login" ? (
           <>
-            <button type="button" onClick={() => { setError(""); setMessage(""); setMode("recovery"); }}>Forgot password?</button>
-            <span>New to RAX? <button type="button" onClick={() => { setError(""); setMessage(""); setMode("signup"); }}>Create an account</button></span>
+            <button type="button" onClick={() => { clearFeedback(); setMode("recovery"); }}>Forgot password?</button>
+            <span>New to RAX? <Link href="/signup">Create an account</Link></span>
           </>
         ) : (
-          <button type="button" onClick={() => { setError(""); setMessage(""); setMode("login"); }}>Back to sign in</button>
+          <button type="button" onClick={() => { clearFeedback(); setMode("login"); }}>Back to sign in</button>
         )}
       </div>
     </div>

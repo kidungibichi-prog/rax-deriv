@@ -2,17 +2,20 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { getAuthErrorKind, getAuthErrorMessage } from "@/lib/supabase/auth-errors";
 
 export default function ResetPasswordPage() {
   const router = useRouter();
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const requestInFlight = useRef(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (requestInFlight.current) return;
     setError("");
     setMessage("");
     if (!isSupabaseConfigured()) {
@@ -20,6 +23,7 @@ export default function ResetPasswordPage() {
       return;
     }
     const password = String(new FormData(event.currentTarget).get("password") ?? "");
+    requestInFlight.current = true;
     setBusy(true);
     try {
       const { error: updateError } = await createClient().auth.updateUser({ password });
@@ -30,8 +34,9 @@ export default function ResetPasswordPage() {
         router.refresh();
       }, 700);
     } catch (updateError) {
-      setError(updateError instanceof Error ? updateError.message : "Unable to update password.");
+      setError(getAuthErrorMessage(getAuthErrorKind(updateError)));
     } finally {
+      requestInFlight.current = false;
       setBusy(false);
     }
   }
@@ -47,6 +52,9 @@ export default function ResetPasswordPage() {
           {message && <p role="status" className="auth-message">{message}</p>}
           <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Updating…" : "Update password"}</button>
         </form>
+        <div className="auth-links">
+          <Link href="/login?mode=recovery">Request a new reset email</Link>
+        </div>
       </div>
     </main>
   );

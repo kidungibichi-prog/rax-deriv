@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { notFound, redirect } from "next/navigation";
+import { io } from "next/cache";
 import WebsiteEditor from "./website-editor";
 import { createClient } from "@/lib/supabase/server";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -7,7 +8,7 @@ import { defaultWebsiteConfig, parseWebsiteConfig } from "@/lib/website-config";
 
 type EditorPageProps = {
   params: Promise<{ projectId: string }>;
-  searchParams: Promise<{ error?: string }>;
+  searchParams: Promise<{ error?: string; saved?: string }>;
 };
 
 export default function EditorPage(props: EditorPageProps) {
@@ -21,6 +22,7 @@ export default function EditorPage(props: EditorPageProps) {
 }
 
 async function EditorWorkspace({ params, searchParams }: EditorPageProps) {
+  await io();
   const { projectId } = await params;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) notFound();
 
@@ -32,6 +34,7 @@ async function EditorWorkspace({ params, searchParams }: EditorPageProps) {
     .from("projects")
     .select("id,name")
     .eq("id", projectId)
+    .eq("owner_id", user.id)
     .maybeSingle();
   if (projectError || !project) notFound();
 
@@ -48,6 +51,7 @@ async function EditorWorkspace({ params, searchParams }: EditorPageProps) {
       projectName={project.name}
       initialConfig={configurationError ? defaultWebsiteConfig : parseWebsiteConfig(websiteConfiguration?.config)}
       hasSavedConfig={Boolean(websiteConfiguration)}
+      saved={search.saved === "1"}
       error={configurationError ? "load" : search.error}
     />
   );
